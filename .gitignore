@@ -2,7 +2,9 @@ bin/
 build/
 applications/*/build
 framework/*/build
-/plugins/
+/plugins/*
+!plugins/mcpbridge/
+!plugins/mcpbridge/**
 runtime/git-rebase/*
 runtime/SvnInfo.ftl
 runtime/GitInfo.ftl

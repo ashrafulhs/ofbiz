@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ofbiz-component name="mcpbridge" title="MEPS MCP Bridge" version="1.0.0">
+    <depends-on component-name="base"/>
+    <depends-on component-name="party"/>
+    <depends-on component-name="workeffort"/>
+    <depends-on component-name="manufacturing"/>
+    <depends-on component-name="product"/>
+
+    <webapp name="meps-api" title="MEPS MCP REST API" server="default-server" location="webapp/meps-api">
+        <context-root>/mcp</context-root>
+    </webapp>
+
+    <service-resource type="model" location="servicedef/meps_services.xml"/>
+</ofbiz-component>
