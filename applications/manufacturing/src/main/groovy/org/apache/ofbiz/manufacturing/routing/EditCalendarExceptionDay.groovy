@@ -38,7 +38,7 @@ if (techDataCalendar) {
 }
 
 exceptionDateStartTime = parameters.exceptionDateStartTime ?: request.getAttribute('exceptionDateStartTime')
-exceptionDateStartTime = ObjectType.simpleTypeOrObjectConvert(exceptionDateStartTime, 'Timestamp', null, null)
+exceptionDateStartTime = ObjectType.simpleTypeOrObjectConvert(exceptionDateStartTime, 'Timestamp', null, timeZone, locale, false)
 
 if (exceptionDateStartTime) {
     calendarExceptionDay = from('TechDataCalendarExcDay')
