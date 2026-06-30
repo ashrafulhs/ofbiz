@@ -30,9 +30,11 @@ import java.util.Map;
 import org.apache.ofbiz.base.util.Debug;
 import org.apache.ofbiz.base.util.UtilGenerics;
 import org.apache.ofbiz.base.util.UtilMisc;
+import org.apache.ofbiz.base.util.UtilValidate;
 import org.apache.ofbiz.entity.Delegator;
 import org.apache.ofbiz.entity.GenericEntityException;
 import org.apache.ofbiz.entity.GenericValue;
+import org.apache.ofbiz.entity.util.EntityQuery;
 import org.apache.ofbiz.entity.util.EntityUtil;
 import org.apache.ofbiz.manufacturing.bom.BOMNode;
 import org.apache.ofbiz.manufacturing.bom.BOMTree;
@@ -199,20 +201,71 @@ public class ProposedOrder {
                 Debug.logError("No routing found for product = " + product.getString("productId"), MODULE);
             }
         } else {
-            // the product is purchased
-            // TODO: REVIEW this code
-            try {
-                GenericValue techDataCalendar = product.getDelegator().findOne("TechDataCalendar", UtilMisc.toMap("calendarId",
-                        "SUPPLIER"), true);
-                startDate = TechDataServices.addBackward(techDataCalendar, endDate, timeToShip);
-            } catch (GenericEntityException e) {
-                Debug.logError(e, "Error : reading SUPPLIER TechDataCalendar: " + e.getMessage(), MODULE);
+            // the product is purchased.
+            // ProductFacility.daysToShip is populated (by MrpServices) only for SALES_ORDER_SHIP events; for
+            // every other event it is 0, so there is no offset and requirementStartDate stays at requiredByDate.
+            if (daysToShip > 0) {
+                // Walk the daysToShip offset backward over the *receiving facility's* working calendar
+                // (FacilityCalendar of type SHIPPING). daysToShip is a facility-level attribute, so it must
+                // respect the facility's working days rather than the supplier's. Falls back to the global
+                // DEFAULT calendar; if no calendar is defined at all, daysToShip is treated as plain calendar
+                // days and subtracted arithmetically.
+                GenericValue shipCalendar = getFacilityShippingCalendar();
+                if (shipCalendar != null) {
+                    startDate = TechDataServices.addBackward(shipCalendar, endDate, timeToShip);
+                } else {
+                    long daysToShipMillis = daysToShip * 24L * 60 * 60 * 1000;
+                    startDate = new Timestamp(endDate.getTime() - daysToShipMillis);
+                }
             }
         }
         requirementStartDate = startDate;
         return result;
     }
 
+    /**
+     * Resolve the working calendar used to offset ProductFacility.daysToShip when computing the
+     * requirementStartDate of a purchased product. daysToShip is a facility-level duration, so it should
+     * respect the receiving facility's working days rather than the supplier's.
+     * <p>Resolution order:</p>
+     * <ol>
+     *   <li>active FacilityCalendar for (facilityId, facilityCalendarTypeId = "SHIPPING") -&gt; its calendar</li>
+     *   <li>the global "DEFAULT" TechDataCalendar</li>
+     *   <li>null -&gt; the caller treats daysToShip as plain calendar days (direct arithmetic)</li>
+     * </ol>
+     * @return the TechDataCalendar to use for daysToShip, or null if none is available
+     **/
+    private GenericValue getFacilityShippingCalendar() {
+        Delegator delegator = product.getDelegator();
+        // 1) facility-specific shipping calendar
+        if (UtilValidate.isNotEmpty(facilityId)) {
+            try {
+                GenericValue facilityCalendar = EntityQuery.use(delegator).from("FacilityCalendar")
+                        .where("facilityId", facilityId, "facilityCalendarTypeId", "SHIPPING")
+                        .orderBy("-fromDate")
+                        .filterByDate()
+                        .cache(true)
+                        .queryFirst();
+                if (facilityCalendar != null) {
+                    GenericValue techDataCalendar = EntityQuery.use(delegator).from("TechDataCalendar")
+                            .where("calendarId", facilityCalendar.getString("calendarId")).cache(true).queryOne();
+                    if (techDataCalendar != null) {
+                        return techDataCalendar;
+                    }
+                }
+            } catch (GenericEntityException e) {
+                Debug.logError(e, "Error : reading FacilityCalendar for facility = " + facilityId + ": " + e.getMessage(), MODULE);
+            }
+        }
+        // 2) fall back to the global DEFAULT calendar
+        try {
+            return EntityQuery.use(delegator).from("TechDataCalendar")
+                    .where("calendarId", "DEFAULT").cache(true).queryOne();
+        } catch (GenericEntityException e) {
+            Debug.logError(e, "Error : reading DEFAULT TechDataCalendar: " + e.getMessage(), MODULE);
+        }
+        return null;
+    }
 
     /**
      * calculate the ProposedOrder quantity and update the quantity property.
