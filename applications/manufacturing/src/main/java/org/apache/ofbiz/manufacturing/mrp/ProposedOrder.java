@@ -28,6 +28,7 @@ import java.util.ListIterator;
 import java.util.Map;
 
 import org.apache.ofbiz.base.util.Debug;
+import org.apache.ofbiz.base.util.UtilDateTime;
 import org.apache.ofbiz.base.util.UtilGenerics;
 import org.apache.ofbiz.base.util.UtilMisc;
 import org.apache.ofbiz.base.util.UtilValidate;
@@ -218,6 +219,30 @@ public class ProposedOrder {
                     startDate = new Timestamp(endDate.getTime() - daysToShipMillis);
                 }
             }
+            // Subtract the supplier delivery lead time (OFBIZ-13451). Among the product's active suppliers,
+            // prefer the main supplier (else the earliest available) and use its standardLeadTimeDays. Honour
+            // the SUPPLIER calendar when defined; otherwise treat standardLeadTimeDays as plain calendar days,
+            // assuming the planner has already padded the value for non-working days.
+            BigDecimal supplierLeadTimeDays = getSupplierLeadTimeDays();
+            if (supplierLeadTimeDays != null) {
+                // TODO: once OFBiz supports maintaining supplier-specific calendars, resolve the calendar of
+                //       the selected supplier here instead of the single global SUPPLIER calendar, so each
+                //       supplier's own working/non-working days are honoured for its lead time.
+                GenericValue supplierCalendar = null;
+                try {
+                    supplierCalendar = product.getDelegator().findOne("TechDataCalendar", UtilMisc.toMap("calendarId",
+                            "SUPPLIER"), true);
+                } catch (GenericEntityException e) {
+                    Debug.logError(e, "Error : reading SUPPLIER TechDataCalendar: " + e.getMessage(), MODULE);
+                }
+                if (supplierCalendar != null) {
+                    long leadTimeMillis = supplierLeadTimeDays.multiply(BigDecimal.valueOf(8L * 60 * 60 * 1000)).longValue();
+                    startDate = TechDataServices.addBackward(supplierCalendar, startDate, leadTimeMillis);
+                } else {
+                    long leadTimeMillis = supplierLeadTimeDays.multiply(BigDecimal.valueOf(24L * 60 * 60 * 1000)).longValue();
+                    startDate = new Timestamp(startDate.getTime() - leadTimeMillis);
+                }
+            }
         }
         requirementStartDate = startDate;
         return result;
@@ -264,6 +289,56 @@ public class ProposedOrder {
         } catch (GenericEntityException e) {
             Debug.logError(e, "Error : reading DEFAULT TechDataCalendar: " + e.getMessage(), MODULE);
         }
+        return null;
+    }
+
+    /**
+     * Get the supplier lead time (in days) used as the offset to compute the requirementStartDate
+     * of a purchased product (OFBIZ-13451).
+     * <ul>
+     *   <li>Among the active SupplierProduct records of the product (availableFromDate &lt;= now and
+     *       availableThruDate null or in the future), prefer the main supplier
+     *       (supplierPrefOrderId = "10_MAIN_SUPPL") and use its standardLeadTimeDays.</li>
+     *   <li>Otherwise use the active supplier with the earliest availableFromDate that defines a lead time.</li>
+     *   <li>If no active SupplierProduct defines a standardLeadTimeDays, return null so the caller keeps the
+     *       existing behaviour (requirementStartDate based on daysToShip only).</li>
+     * </ul>
+     * @return the standardLeadTimeDays to use, or null if none is available
+     **/
+    private BigDecimal getSupplierLeadTimeDays() {
+        Delegator delegator = product.getDelegator();
+        List<GenericValue> supplierProducts = null;
+        try {
+            supplierProducts = EntityQuery.use(delegator).from("SupplierProduct")
+                    .where("productId", productId)
+                    .orderBy("availableFromDate")
+                    .cache(true)
+                    .queryList();
+        } catch (GenericEntityException e) {
+            Debug.logError(e, "Error : reading SupplierProduct for product = " + productId + ": " + e.getMessage(), MODULE);
+            return null;
+        }
+        // keep only the suppliers that are active as of now
+        supplierProducts = EntityUtil.filterByDate(supplierProducts, UtilDateTime.nowTimestamp(),
+                "availableFromDate", "availableThruDate", true);
+        if (UtilValidate.isEmpty(supplierProducts)) {
+            return null;
+        }
+        // 1) prefer the main supplier's lead time
+        for (GenericValue supplierProduct : supplierProducts) {
+            if ("10_MAIN_SUPPL".equals(supplierProduct.getString("supplierPrefOrderId"))
+                    && supplierProduct.getBigDecimal("standardLeadTimeDays") != null) {
+                return supplierProduct.getBigDecimal("standardLeadTimeDays");
+            }
+        }
+        // 2) otherwise use the earliest available active supplier that defines a lead time
+        //    (the list is already ordered by availableFromDate ascending)
+        for (GenericValue supplierProduct : supplierProducts) {
+            if (supplierProduct.getBigDecimal("standardLeadTimeDays") != null) {
+                return supplierProduct.getBigDecimal("standardLeadTimeDays");
+            }
+        }
+        // 3) no lead time defined -> keep existing logic
         return null;
     }
 
